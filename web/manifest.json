@@ -1,0 +1,18 @@
+{
+  "name": "日语修行助手",
+  "short_name": "修行助手",
+  "description": "日语练习与佛教用语词库（轻量网页版）",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#12121a",
+  "theme_color": "#1a1a2e",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

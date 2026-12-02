@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a1a2e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="日语修行助手" />
+  <title>日语修行助手 · 轻量网页版</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="top-bar">
+    <h1>日语修行助手</h1>
+    <button type="button" id="btn-settings" class="btn ghost">设置</button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="chat" role="tab">交流练习</button>
+    <button class="tab" data-tab="vocab" role="tab">词库</button>
+    <button class="tab" data-tab="lookup" role="tab">离线查词</button>
+  </nav>
+
+  <main>
+  <section id="panel-chat" class="panel active">
+    <div class="row">
+      <label>场景
+        <select id="chat-scene">
+          <option>自我介绍</option>
+          <option>日常问候</option>
+          <option>购物点餐</option>
+          <option>问路</option>
+          <option>学校生活</option>
+          <option>寺院与参学</option>
+          <option>自由对话</option>
+        </select>
+      </label>
+    </div>
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
+    <textarea id="chat-input" class="input-area" rows="3" placeholder="日语练习… 或：查询：法華経 / 批量导入词库格式"></textarea>
+    <div class="row end">
+      <button type="button" id="btn-send" class="btn primary">发送</button>
+    </div>
+  </section>
+
+  <section id="panel-vocab" class="panel">
+    <div class="row wrap">
+      <div class="search-wrap grow">
+        <input type="search" id="vocab-search" placeholder="智能检索…" autocomplete="off" />
+        <ul id="suggest-list" class="suggest-list hidden"></ul>
+      </div>
+      <div class="seg" id="cat-filter">
+        <button data-cat="" class="active">全部</button>
+        <button data-cat="daily">日常</button>
+        <button data-cat="buddhist">佛教</button>
+        <button data-cat="grammar">文法</button>
+      </div>
+    </div>
+    <div class="row">
+      <select id="tag-filter"><option value="">全部标签</option></select>
+      <button type="button" id="btn-import" class="btn">批量导入</button>
+      <button type="button" id="btn-add-word" class="btn">添加</button>
+    </div>
+    <ul id="vocab-list" class="vocab-list"></ul>
+    <article id="vocab-detail" class="detail-card muted">选择词条查看详情</article>
+  </section>
+
+  <section id="panel-lookup" class="panel">
+    <p class="hint">无需联网，检索本地词库与佛教辞书。</p>
+    <textarea id="lookup-input" class="input-area" rows="2" placeholder="输入汉字、假名或中文…"></textarea>
+    <button type="button" id="btn-lookup" class="btn primary">查询</button>
+    <pre id="lookup-result" class="result-box"></pre>
+  </section>
+  </main>
+
+  <dialog id="dlg-settings">
+    <form method="dialog">
+      <h2>设置</h2>
+      <label>Grok API Key<input type="password" id="set-api-key" autocomplete="off" /></label>
+      <label>模型<input type="text" id="set-model" value="grok-2-latest" /></label>
+      <p class="hint">Key 仅存于本机浏览器。无 Key 仍可使用词库与离线查词。</p>
+      <div class="row end">
+        <button value="cancel" class="btn ghost">取消</button>
+        <button type="button" id="btn-save-settings" class="btn primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-import">
+    <h2>批量导入（离线）</h2>
+    <textarea id="import-text" rows="10" placeholder="日常词库：創立、そうりつ、创立。&#10;佛教词库：籠山、ろうざん。&#10;文法词库：は、は、主题助词。"></textarea>
+    <button type="button" id="btn-do-import" class="btn primary">导入</button>
+    <pre id="import-result" class="result-box small"></pre>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
