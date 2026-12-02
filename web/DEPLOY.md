@@ -4,7 +4,8 @@
 
 1. 把本仓库推送到 GitHub（见下文命令）。
 2. 打开仓库 **Settings → Pages → Build and deployment**。
-3. **Source** 选择 **GitHub Actions**（不要选 “Deploy from branch”）。
+3. **Source** 选择 **Deploy from a branch**。
+4. **Branch** 选 **gh-pages** / **/(root)**，保存。（Actions 成功跑完后会出现 gh-pages 分支）
 4. 推送后等待 **Actions** 里 `Deploy web to GitHub Pages` 变绿。
 
 ## 访问地址
