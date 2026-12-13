@@ -35,7 +35,7 @@ def main() -> None:
 
     sep = ";" if sys.platform.startswith("win") else ":"
     ctk_dir = str(Path(customtkinter.__file__).resolve().parent)
-    name = "日语修行助手"
+    name = os.environ.get("APP_NAME") or "日语修行助手"
     add = [
         f"--add-data={ROOT / 'data'}{sep}data",
         f"--add-data={ctk_dir}{sep}customtkinter",
