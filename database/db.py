@@ -26,6 +26,12 @@ class Vocabulary:
     category: str
     pack_key: str
     notes: str
+    detail_zh: str
+    detail_ja: str
+    enriched_at: str
+    last_reviewed_at: str
+    review_count: int
+    lookup_json: str
     created_at: str
     updated_at: str
 
@@ -226,6 +232,51 @@ class Database:
                 conn, vocab_id, kanji.strip(), reading.strip(), meaning_zh.strip(), category
             )
 
+    def update_vocabulary_enrichment(
+        self,
+        vocab_id: int,
+        *,
+        detail_zh: str = "",
+        detail_ja: str = "",
+        reading: Optional[str] = None,
+        meaning_zh: Optional[str] = None,
+        example_ja: Optional[str] = None,
+        lookup_json: Optional[str] = None,
+    ) -> None:
+        now = self._now()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM vocabulary WHERE id=?", (vocab_id,)).fetchone()
+            if not row:
+                raise ValueError("词汇不存在")
+            new_reading = reading.strip() if reading is not None else row["reading"]
+            new_meaning = meaning_zh.strip() if meaning_zh is not None else row["meaning_zh"]
+            new_example = example_ja.strip() if example_ja is not None else row["example_ja"]
+            keys = row.keys()
+            new_lookup = (
+                lookup_json
+                if lookup_json is not None
+                else (row["lookup_json"] if "lookup_json" in keys else "")
+            )
+            conn.execute(
+                """
+                UPDATE vocabulary
+                SET reading=?, meaning_zh=?, example_ja=?, detail_zh=?, detail_ja=?,
+                    lookup_json=?, enriched_at=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    new_reading,
+                    new_meaning,
+                    new_example,
+                    detail_zh.strip(),
+                    detail_ja.strip(),
+                    new_lookup,
+                    now,
+                    now,
+                    vocab_id,
+                ),
+            )
+
     def delete_vocabulary(self, vocab_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM vocabulary WHERE id=?", (vocab_id,))
@@ -242,6 +293,84 @@ class Database:
             row = conn.execute(
                 "SELECT id FROM vocabulary WHERE kanji=? AND category=?",
                 (kanji.strip(), category),
+            ).fetchone()
+        return int(row["id"]) if row else None
+
+    def find_memory_lookup(self, query: str) -> Optional[tuple["Vocabulary", dict[str, Any]]]:
+        """Return stored lookup payload if this query was looked up before."""
+        q = query.strip()
+        if not q:
+            return None
+        like = f"%{q}%"
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM vocabulary
+                WHERE kanji=? OR reading=? OR meaning_zh LIKE ?
+                   OR lookup_json LIKE ?
+                ORDER BY updated_at DESC
+                LIMIT 20
+                """,
+                (q, q, like, like),
+            ).fetchall()
+        for row in rows:
+            vocab = self._row_to_vocab(row)
+            data: dict[str, Any] = {}
+            if vocab.lookup_json.strip():
+                try:
+                    parsed = json.loads(vocab.lookup_json)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                except json.JSONDecodeError:
+                    data = {}
+            if (
+                vocab.kanji == q
+                or vocab.reading == q
+                or data.get("query") == q
+                or data.get("headword") == q
+            ):
+                if not data:
+                    data = {
+                        "ok": True,
+                        "kind": "grammar" if vocab.category == "grammar" else "word",
+                        "headword": vocab.kanji,
+                        "reading": vocab.reading,
+                        "meaning_zh": vocab.meaning_zh,
+                        "modules": {
+                            "reading": True,
+                            "meaning": bool(vocab.meaning_zh),
+                            "loanword": False,
+                            "frequency": False,
+                            "scenes": False,
+                            "examples": bool(vocab.example_ja),
+                            "grammar": vocab.category == "grammar",
+                        },
+                        "examples": (
+                            [{"ja": vocab.example_ja, "zh": "", "source": "词库"}]
+                            if vocab.example_ja
+                            else []
+                        ),
+                        "engine": "memory",
+                    }
+                data["ok"] = True
+                data["engine"] = "memory"
+                data["from_memory"] = True
+                return vocab, data
+        return None
+
+    def find_vocabulary_id_by_kanji(self, kanji: str) -> Optional[int]:
+        """Find one row by kanji; prefers buddhist, then daily."""
+        k = kanji.strip()
+        if not k:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM vocabulary WHERE kanji=?
+                ORDER BY CASE category WHEN 'buddhist' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END
+                LIMIT 1
+                """,
+                (k,),
             ).fetchone()
         return int(row["id"]) if row else None
 
@@ -283,32 +412,95 @@ class Database:
         q = query.strip()
         if not q:
             return []
-        items = self.search_vocabulary(query=q, category=category, tag_name=tag_name)
-        prefix: list[Vocabulary] = []
-        other: list[Vocabulary] = []
-        for v in items:
-            if v.kanji.startswith(q) or v.reading.startswith(q) or v.meaning_zh.startswith(q):
-                prefix.append(v)
-            else:
-                other.append(v)
-        ranked = prefix + other
-        return ranked[:limit]
+        prefix = f"{q}%"
+        contains = f"%{q}%"
+        sql = "SELECT DISTINCT v.* FROM vocabulary v"
+        params: list[Any] = []
+        if tag_name:
+            sql += " JOIN vocabulary_tags vt ON vt.vocab_id = v.id JOIN tags t ON t.id = vt.tag_id"
+        sql += " WHERE (v.kanji LIKE ? OR v.reading LIKE ? OR v.meaning_zh LIKE ?)"
+        params.extend([contains, contains, contains])
+        if category in VALID_CATEGORIES:
+            sql += " AND v.category=?"
+            params.append(category)
+        if tag_name:
+            sql += " AND t.name=?"
+            params.append(tag_name.strip())
+        sql += """
+            ORDER BY
+              CASE
+                WHEN v.kanji = ? OR v.reading = ? THEN 0
+                WHEN v.kanji LIKE ? OR v.reading LIKE ? THEN 1
+                ELSE 2
+              END,
+              length(v.kanji),
+              v.kanji
+            LIMIT ?
+        """
+        params.extend([q, q, prefix, prefix, int(limit)])
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_vocab(r) for r in rows]
 
     def list_vocabulary_for_review(
         self,
         category: Optional[str] = None,
         limit: int = 50,
     ) -> list[Vocabulary]:
-        sql = "SELECT * FROM vocabulary WHERE 1=1"
-        params: list[Any] = []
-        if category in VALID_CATEGORIES:
-            sql += " AND category=?"
-            params.append(category)
-        sql += " ORDER BY RANDOM() LIMIT ?"
-        params.append(limit)
+        return self.list_vocabulary_home(category=category)[:limit]
+
+    def record_vocabulary_review(self, vocab_id: int) -> None:
+        now = self._now()
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [self._row_to_vocab(r) for r in rows]
+            conn.execute(
+                """
+                UPDATE vocabulary
+                SET last_reviewed_at=?, review_count=review_count + 1, updated_at=?
+                WHERE id=?
+                """,
+                (now, now, vocab_id),
+            )
+
+    def count_never_reviewed(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM vocabulary
+                WHERE last_reviewed_at IS NULL OR TRIM(last_reviewed_at)=''
+                """
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def mark_never_reviewed_as_reviewed(self) -> int:
+        """Mark never-reviewed rows as reviewed without deleting them.
+
+        Timestamp is a few hours ago so they leave「建议复习」without flooding「刚复习」.
+        """
+        from datetime import datetime, timedelta
+
+        reviewed_at = (datetime.now() - timedelta(hours=3)).isoformat(timespec="seconds")
+        now = self._now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE vocabulary
+                SET last_reviewed_at=?, review_count=review_count + 1, updated_at=?
+                WHERE last_reviewed_at IS NULL OR TRIM(last_reviewed_at)=''
+                """,
+                (reviewed_at, now),
+            )
+            return int(cur.rowcount or 0)
+
+    def list_vocabulary_home(
+        self,
+        query: str = "",
+        category: Optional[str] = None,
+        tag_name: Optional[str] = None,
+    ) -> list[Vocabulary]:
+        from utils.review_sort import home_sort_key
+
+        items = self.search_vocabulary(query=query, category=category, tag_name=tag_name)
+        return sorted(items, key=home_sort_key)
 
     def vocabulary_summary_text(self, limit: int = 200) -> str:
         """Compact list for AI context."""
@@ -330,9 +522,53 @@ class Database:
             category=row["category"],
             pack_key=row["pack_key"] if "pack_key" in keys else "core",
             notes=row["notes"] if "notes" in keys else "",
+            detail_zh=row["detail_zh"] if "detail_zh" in keys else "",
+            detail_ja=row["detail_ja"] if "detail_ja" in keys else "",
+            enriched_at=row["enriched_at"] if "enriched_at" in keys else "",
+            last_reviewed_at=row["last_reviewed_at"] if "last_reviewed_at" in keys else "",
+            review_count=int(row["review_count"]) if "review_count" in keys else 0,
+            lookup_json=row["lookup_json"] if "lookup_json" in keys else "",
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
+
+    # --- Lookup cache ---
+
+    def get_lookup_cache(self, query_key: str) -> Optional[str]:
+        key = query_key.strip()
+        if not key:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, fetched_at FROM lookup_cache WHERE query_key=?",
+                (key,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            fetched = datetime.fromisoformat(row["fetched_at"])
+            age = (datetime.now() - fetched).total_seconds()
+            if age > 7 * 24 * 3600:
+                return None
+        except ValueError:
+            pass
+        return str(row["payload_json"])
+
+    def set_lookup_cache(self, query_key: str, payload_json: str, *, ttl_sec: int = 604800) -> None:
+        _ = ttl_sec
+        key = query_key.strip()
+        if not key:
+            return
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO lookup_cache (query_key, payload_json, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(query_key) DO UPDATE SET payload_json=excluded.payload_json, fetched_at=excluded.fetched_at
+                """,
+                (key, payload_json, now),
+            )
 
     # --- Tags ---
 

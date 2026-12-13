@@ -1,0 +1,49 @@
+name: Build desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-desktop.yml"
+      - "scripts/build_release.py"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python scripts/build_release.py
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path "dist/日语修行助手" -DestinationPath "dist/japanese-practice-windows.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: japanese-practice-windows
+          path: dist/japanese-practice-windows.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python scripts/build_release.py
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      - name: Zip
+        run: |
+          cd dist
+          zip -r japanese-practice-macos.zip "日语修行助手"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: japanese-practice-macos
+          path: dist/japanese-practice-macos.zip

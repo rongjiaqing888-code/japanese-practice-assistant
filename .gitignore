@@ -3,6 +3,7 @@ __pycache__/
 *.db
 .env
 .env.*
+config/bundled_key.py
 .venv/
 venv/
 dist/

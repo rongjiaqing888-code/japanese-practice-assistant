@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from typing import Callable, Optional
 
 import customtkinter as ctk
 
+from api.word_lookup import lookup_as_vocab_fields, lookup_word
 from database.constants import CATEGORY_LABELS
 from database.db import Database, Vocabulary
+from ui import theme
 from ui.batch_import_dialog import BatchImportDialog
 from ui.offline_lookup_panel import OfflineLookupPanel
 from ui.review_dialog import ReviewDialog
 from ui.tag_packs_dialog import TagPacksDialog
+from ui.vocab_detail_dialog import VocabDetailDialog
 from ui.widgets.smart_search import SmartSearchBar
 
 
@@ -24,16 +28,24 @@ class VocabEditDialog(ctk.CTkToplevel):
         vocab: Optional[Vocabulary],
         db: Database,
         on_save: Callable[[dict[str, str]], None],
+        *,
+        auto_enrich: bool = False,
     ) -> None:
         super().__init__(parent.winfo_toplevel())
         self.db = db
         self.on_save = on_save
         self.vocab = vocab
+        self._enrich_pending = False
+        self._detail_zh = vocab.detail_zh if vocab else ""
+        self._detail_ja = vocab.detail_ja if vocab else ""
+        self._lookup_json = vocab.lookup_json if vocab else ""
+        self._enrich_sources = ""
         self.title(title)
-        self.geometry("520x480")
+        self.geometry("560x580")
         self.resizable(False, False)
         self.transient(parent.winfo_toplevel())
         self.grab_set()
+        self.configure(fg_color=theme.APP_BG)
         self.grid_columnconfigure(1, weight=1)
 
         fields = [
@@ -73,10 +85,45 @@ class VocabEditDialog(ctk.CTkToplevel):
         if vocab:
             self.tags_entry.insert(0, ", ".join(db.get_vocab_tag_names(vocab.id)))
 
+        enrich_row = ctk.CTkFrame(self, fg_color="transparent")
+        enrich_row.grid(row=6, column=0, columnspan=2, padx=16, pady=4, sticky="ew")
+        ctk.CTkButton(
+            enrich_row,
+            text="联网补全（全网查词）",
+            fg_color=theme.ACCENT,
+            hover_color=theme.ACCENT_HOVER,
+            command=self._run_enrich,
+        ).pack(side="left")
+        self.enrich_status = ctk.CTkLabel(
+            enrich_row,
+            text="",
+            text_color=theme.MUTED_TEXT,
+            anchor="w",
+        )
+        self.enrich_status.pack(side="left", padx=12)
+
+        ctk.CTkLabel(self, text="补全预览（日文在上，中文在下）", anchor="w").grid(
+            row=7, column=0, columnspan=2, padx=16, pady=(8, 0), sticky="w"
+        )
+        self.preview_label = ctk.CTkLabel(
+            self,
+            text="",
+            justify="left",
+            anchor="nw",
+            wraplength=480,
+            text_color=("gray15", "gray15"),
+        )
+        self.preview_label.grid(row=8, column=0, columnspan=2, padx=16, pady=4, sticky="ew")
+        if self._detail_zh or self._detail_ja:
+            self._update_preview()
+
         btn_row = ctk.CTkFrame(self, fg_color="transparent")
-        btn_row.grid(row=6, column=0, columnspan=2, padx=16, pady=20, sticky="e")
+        btn_row.grid(row=9, column=0, columnspan=2, padx=16, pady=20, sticky="e")
         ctk.CTkButton(btn_row, text="取消", width=90, command=self.destroy).pack(side="right", padx=4)
         ctk.CTkButton(btn_row, text="保存", width=90, command=self._save).pack(side="right", padx=4)
+
+        if auto_enrich and not vocab:
+            self.after(200, self._run_enrich)
 
     def _category_value(self) -> str:
         v = self.category_combo.get()
@@ -84,13 +131,83 @@ class VocabEditDialog(ctk.CTkToplevel):
             return "grammar"
         return "buddhist" if "buddhist" in v else "daily"
 
+    def _update_preview(self) -> None:
+        parts: list[str] = []
+        if self._detail_ja:
+            parts.append(self._detail_ja[:280])
+        if self._detail_zh:
+            parts.append(self._detail_zh[:280])
+        text = "\n\n".join(parts) if parts else "（未获取到详解）"
+        self.preview_label.configure(text=text[:560])
+
+    def _run_enrich(self) -> None:
+        if self._enrich_pending:
+            return
+        kanji = self.entries["kanji"].get().strip()
+        reading = self.entries["reading"].get().strip()
+        if not kanji and not reading:
+            self._show_error("请先填写汉字或读音。")
+            return
+        self._enrich_pending = True
+        self.enrich_status.configure(text="补全中…")
+
+        def work() -> None:
+            from config.settings import load_settings
+
+            result = lookup_word(kanji or reading, db=self.db, settings=load_settings(), force=True)
+            self.after(0, lambda: self._apply_enrich(result, overwrite_meaning=True))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_enrich(self, result: dict, *, overwrite_meaning: bool = False) -> None:
+        self._enrich_pending = False
+        if not result.get("ok"):
+            self.enrich_status.configure(text=result.get("error") or "补全失败")
+            return
+        fields = lookup_as_vocab_fields(result)
+        if fields["kanji"] and not self.entries["kanji"].get().strip():
+            self.entries["kanji"].insert(0, fields["kanji"])
+        if fields["reading"] and not self.entries["reading"].get().strip():
+            self.entries["reading"].insert(0, fields["reading"])
+        if fields["meaning_zh"] and (
+            overwrite_meaning or not self.entries["meaning_zh"].get().strip()
+        ):
+            self.entries["meaning_zh"].delete(0, "end")
+            self.entries["meaning_zh"].insert(0, fields["meaning_zh"][:200])
+        if fields["example_ja"] and not self.entries["example_ja"].get().strip():
+            self.entries["example_ja"].insert(0, fields["example_ja"])
+        self._detail_zh = fields["detail_zh"]
+        self._detail_ja = fields["detail_ja"]
+        self._lookup_json = fields["lookup_json"]
+        self._update_preview()
+        src = result.get("engine") or "lookup"
+        self.enrich_status.configure(text=f"来源：{src}")
+
     def _save(self) -> None:
+        if self._enrich_pending:
+            self._show_error("联网补全仍在进行，请稍候几秒后再保存。")
+            return
         data = {k: e.get().strip() for k, e in self.entries.items()}
         if not data["kanji"] or not data["reading"]:
             self._show_error("请填写汉字/词条和读音。")
             return
         data["category"] = self._category_value()
         data["tags_raw"] = self.tags_entry.get().strip()
+        data["detail_zh"] = self._detail_zh
+        data["detail_ja"] = self._detail_ja
+        data["lookup_json"] = self._lookup_json
+        if not data["detail_zh"].strip() and not data["detail_ja"].strip():
+            from utils.vocab_save import enrich_into_data
+
+            enrich_into_data(self.db, data["kanji"], data["reading"], data, use_cache=True)
+            self._detail_zh = str(data.get("detail_zh", ""))
+            self._detail_ja = str(data.get("detail_ja", ""))
+            self._lookup_json = str(data.get("lookup_json", ""))
+            if data.get("meaning_zh") and not self.entries["meaning_zh"].get().strip():
+                self.entries["meaning_zh"].insert(0, data["meaning_zh"][:200])
+        data["detail_zh"] = self._detail_zh
+        data["detail_ja"] = self._detail_ja
+        data["lookup_json"] = self._lookup_json
         self.on_save(data)
         self.destroy()
 
@@ -185,6 +302,14 @@ class VocabularyTab(ctk.CTkFrame):
 
         btn_row = ctk.CTkFrame(detail, fg_color="transparent")
         btn_row.grid(row=0, column=1, padx=12, pady=12)
+        ctk.CTkButton(
+            btn_row,
+            text="电子词典",
+            width=90,
+            fg_color=theme.ACCENT,
+            hover_color=theme.ACCENT_HOVER,
+            command=self._open_detail,
+        ).pack(side="left", padx=4)
         ctk.CTkButton(btn_row, text="编辑", width=80, command=self._edit_vocab).pack(side="left", padx=4)
         ctk.CTkButton(btn_row, text="标签", width=80, command=self._edit_tags).pack(side="left", padx=4)
         ctk.CTkButton(btn_row, text="删除", width=80, fg_color="#8b2e2e", hover_color="#6d2424", command=self._delete_vocab).pack(
@@ -244,49 +369,59 @@ class VocabularyTab(ctk.CTkFrame):
         cat = CATEGORY_LABELS.get(item.category, item.category)
         tags = ", ".join(self.db.get_vocab_tag_names(item.id)) or "（无）"
         meaning_line = item.meaning_zh if item.meaning_zh else "（未填写）"
+        detail_hint = ""
+        if item.detail_zh:
+            snippet = item.detail_zh.replace("\n", " ")[:120]
+            detail_hint = f"\n详解：{snippet}…"
         body = (
             f"【{item.kanji}】  {item.reading}\n"
             f"分区：{cat}\n"
             f"标签：{tags}\n"
             f"释义：{meaning_line}\n"
-            f"例句：{item.example_ja or '（无）'}"
+            f"例句：{item.example_ja or '（无）'}{detail_hint}"
         )
         self.detail_label.configure(text=body)
 
-    def _save_vocab_data(self, data: dict[str, str], vocab_id: Optional[int] = None) -> None:
-        tags_raw = data.pop("tags_raw", "")
-        tag_names = [p.strip() for p in tags_raw.replace("，", ",").split(",") if p.strip()]
-        if vocab_id is None:
-            vid = self.db.add_vocabulary(
-                data["kanji"],
-                data["reading"],
-                data.get("meaning_zh", ""),
-                data.get("example_ja", ""),
-                data["category"],
-            )
-        else:
-            vid = vocab_id
-            self.db.update_vocabulary(
-                vid,
-                data["kanji"],
-                data["reading"],
-                data.get("meaning_zh", ""),
-                data.get("example_ja", ""),
-                data["category"],
-            )
-        if tag_names:
-            self.db.set_vocab_tags(vid, tag_names)
+    def _save_vocab_data(self, data: dict[str, str], vocab_id: Optional[int] = None) -> int:
+        from utils.vocab_save import save_vocab_record
 
-    def _add_vocab(self) -> None:
+        return save_vocab_record(self.db, dict(data), vocab_id=vocab_id, use_cache=True)
+
+    def open_add_dialog(self, *, enrich_default: bool = False) -> None:
+        self._add_vocab(enrich_default=enrich_default)
+
+    def _add_vocab(self, *, enrich_default: bool = False) -> None:
         def on_save(data: dict[str, str]) -> None:
             try:
-                self._save_vocab_data(data)
+                vid = self._save_vocab_data(data)
+                self._selected_id = vid
                 self._reload_tag_combo()
                 self.refresh_list()
+                vocab = self.db.get_vocabulary(vid)
+                if vocab:
+                    self._select(vocab)
             except (ValueError, sqlite3.Error) as e:
                 self._toast(str(e))
 
-        VocabEditDialog(self, "添加词汇", None, self.db, on_save)
+        VocabEditDialog(
+            self,
+            "添加词汇",
+            None,
+            self.db,
+            on_save,
+            auto_enrich=enrich_default,
+        )
+
+    def _open_detail(self) -> None:
+        if self._selected_id is None:
+            self._toast("请先选择一条词汇")
+            return
+        VocabDetailDialog(
+            self.winfo_toplevel(),
+            self.db,
+            self._selected_id,
+            on_vocab_changed=self.refresh_list,
+        )
 
     def _edit_vocab(self) -> None:
         if self._selected_id is None:

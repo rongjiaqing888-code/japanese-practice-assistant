@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import TypedDict
 
 
-class DictEntry(TypedDict):
+class DictEntry(TypedDict, total=False):
     term: str
     reading: str
     meaning_zh: str
     buddhist_note: str
+    note_ja: str
 
 
 # 与词库互补：强调查经、寺院语境的释义与注记。
@@ -19,6 +20,19 @@ BUDDHIST_DICTIONARY: list[DictEntry] = [
         "reading": "ほっけきょう",
         "meaning_zh": "《法华经》",
         "buddhist_note": "天台宗根本经典；寺院勤行中常称「お法華経」。",
+    },
+    {
+        "term": "法華玄義",
+        "reading": "ほっけげんぎ",
+        "meaning_zh": "智者大师所著《法华经》义疏，「天台三大部」之一",
+        "buddhist_note": "智者智顗对《妙法莲华经》的义理诠释，凡十卷（或二十卷），阐发「五时八教」「一念三千」等天台核心教义。常与《法华文句》《摩诃止观》合称天台三大部，为天台宗必读典籍。",
+        "note_ja": "智者智顗が『妙法蓮華経』の義理を解説した義疏。十巻（または二十巻）。「五時八教」「一念三千」など天台教学の核心を述べる。『法華文句』『摩訶止観』とともに天台三大部と称され、天台宗の必読典籍である。",
+    },
+    {
+        "term": "法華文句",
+        "reading": "ほっけもんく",
+        "meaning_zh": "《法华经》注疏，天台三大部之一",
+        "buddhist_note": "智者智顗对《法华经》逐句疏解之作，与《法华玄义》《摩诃止观》并称天台三大部。",
     },
     {
         "term": "止観",
@@ -105,3 +119,15 @@ BUDDHIST_DICTIONARY: list[DictEntry] = [
         "buddhist_note": "教外别传之意；亦指少语用功。",
     },
 ]
+
+
+def find_dictionary_entry(kanji: str) -> DictEntry | None:
+    from utils.text_normalize import normalize_term
+
+    key = normalize_term(kanji)
+    if not key:
+        return None
+    for row in BUDDHIST_DICTIONARY:
+        if normalize_term(row["term"]) == key:
+            return row
+    return None

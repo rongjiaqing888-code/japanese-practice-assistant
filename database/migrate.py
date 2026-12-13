@@ -39,7 +39,23 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     version = _get_schema_version(conn)
     if version < 2:
         _migrate_to_v2(conn)
+        version = 2
         _set_schema_version(conn, 2)
+    if version < 3:
+        _migrate_to_v3(conn)
+        version = 3
+        _set_schema_version(conn, 3)
+    if version < 4:
+        _migrate_to_v4(conn)
+        version = 4
+        _set_schema_version(conn, 4)
+    if version < 5:
+        _migrate_to_v5(conn)
+        version = 5
+        _set_schema_version(conn, 5)
+    if version < 6:
+        _migrate_to_v6(conn)
+        _set_schema_version(conn, 6)
 
 
 def _migrate_to_v2(conn: sqlite3.Connection) -> None:
@@ -158,3 +174,56 @@ def _migrate_to_v2(conn: sqlite3.Connection) -> None:
             """,
             (pack.key, pack.name_zh, pack.description, pack.status),
         )
+
+
+def _migrate_to_v3(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)").fetchall()}
+    if "detail_zh" not in cols:
+        conn.execute("ALTER TABLE vocabulary ADD COLUMN detail_zh TEXT NOT NULL DEFAULT ''")
+    if "detail_ja" not in cols:
+        conn.execute("ALTER TABLE vocabulary ADD COLUMN detail_ja TEXT NOT NULL DEFAULT ''")
+    if "enriched_at" not in cols:
+        conn.execute("ALTER TABLE vocabulary ADD COLUMN enriched_at TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lookup_cache (
+            query_key TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            fetched_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)").fetchall()}
+    if "last_reviewed_at" not in cols:
+        conn.execute(
+            "ALTER TABLE vocabulary ADD COLUMN last_reviewed_at TEXT NOT NULL DEFAULT ''"
+        )
+    if "review_count" not in cols:
+        conn.execute(
+            "ALTER TABLE vocabulary ADD COLUMN review_count INTEGER NOT NULL DEFAULT 0"
+        )
+
+
+def _migrate_to_v5(conn: sqlite3.Connection) -> None:
+    for item in BUDDHIST_DICTIONARY:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO buddhist_dictionary (term, reading, meaning_zh, buddhist_note)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                item["term"],
+                item["reading"],
+                item["meaning_zh"],
+                item["buddhist_note"],
+            ),
+        )
+
+
+def _migrate_to_v6(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)").fetchall()}
+    if "lookup_json" not in cols:
+        conn.execute("ALTER TABLE vocabulary ADD COLUMN lookup_json TEXT NOT NULL DEFAULT ''")

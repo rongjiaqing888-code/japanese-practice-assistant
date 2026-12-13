@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 APP_DIR_NAME = "JapanesePracticeAssistant"
 
 
 def get_app_data_dir() -> Path:
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        base = Path(appdata) / APP_DIR_NAME
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / APP_DIR_NAME
+    elif sys.platform.startswith("win"):
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) / APP_DIR_NAME if appdata else Path.home() / APP_DIR_NAME
     else:
-        base = Path.home() / APP_DIR_NAME
+        base = Path.home() / ".local" / "share" / APP_DIR_NAME
     base.mkdir(parents=True, exist_ok=True)
     return base
 
