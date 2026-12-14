@@ -108,6 +108,14 @@ def _normalize_result(query: str, data: dict[str, Any], *, engine: str, error: s
     data["reading"] = (data.get("reading") or "").strip()
     if error and engine == "fallback":
         data["engine_note"] = f"全网检索不可用：{error[:160]}"
+    try:
+        from api.pitch import attach_pitch
+
+        attach_pitch(data)
+    except Exception:
+        modules = data.get("modules") if isinstance(data.get("modules"), dict) else {}
+        modules["audio"] = True
+        data["modules"] = modules
     return data
 
 

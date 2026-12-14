@@ -248,7 +248,7 @@ class LookupResultSheet(ctk.CTkFrame):
             row += 1
             return box
 
-        if mods.get("reading"):
+        if True:
             box = section("读音")
             extra = "（由中文对到日语词条）" if data.get("translated_from_zh") else ""
             ctk.CTkLabel(
@@ -257,6 +257,40 @@ class LookupResultSheet(ctk.CTkFrame):
                 font=ctk.CTkFont(size=22, weight="bold"),
                 anchor="w",
             ).grid(row=1, column=0, sticky="w", padx=8, pady=(0, 6))
+            try:
+                from api.pitch import attach_pitch
+                from ui.widgets.pitch_view import PitchAccentView
+
+                attach_pitch(data)
+                PitchAccentView(box, data).grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
+            except Exception:
+                play_row = ctk.CTkFrame(box, fg_color="transparent")
+                play_row.grid(row=2, column=0, sticky="w", padx=8, pady=(0, 8))
+
+                def _play_fallback() -> None:
+                    import threading
+
+                    from api.speech import speak
+
+                    text = str(data.get("reading") or data.get("headword") or "")
+
+                    def work() -> None:
+                        try:
+                            speak(text)
+                        except Exception:
+                            pass
+
+                    threading.Thread(target=work, daemon=True).start()
+
+                ctk.CTkButton(
+                    play_row,
+                    text="▶ 播放读音",
+                    width=110,
+                    height=32,
+                    fg_color=theme.ACCENT,
+                    hover_color=theme.ACCENT_HOVER,
+                    command=_play_fallback,
+                ).pack(side="left")
 
         if mods.get("meaning"):
             box = section("中文释义")

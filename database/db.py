@@ -60,7 +60,7 @@ class Database:
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
         try:
             yield conn
@@ -502,6 +502,31 @@ class Database:
         items = self.search_vocabulary(query=query, category=category, tag_name=tag_name)
         return sorted(items, key=home_sort_key)
 
+    def list_vocabulary_home_page(
+        self,
+        query: str = "",
+        category: Optional[str] = None,
+        tag_name: Optional[str] = None,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[Vocabulary], int]:
+        items = self.list_vocabulary_home(query=query, category=category, tag_name=tag_name)
+        start = max(0, int(offset))
+        size = max(1, int(limit))
+        return items[start : start + size], len(items)
+
+    def mark_pack_installed(self, key: str) -> None:
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE word_packs SET status='installed', installed_at=?
+                WHERE key=?
+                """,
+                (now, key.strip()),
+            )
+
     def vocabulary_summary_text(self, limit: int = 200) -> str:
         """Compact list for AI context."""
         items = self.search_vocabulary()[:limit]
@@ -606,13 +631,18 @@ class Database:
 
     def set_vocab_tags(self, vocab_id: int, tag_names: list[str]) -> None:
         cleaned = [t.strip() for t in tag_names if t.strip()]
+        now = self._now()
         with self._connect() as conn:
             conn.execute("DELETE FROM vocabulary_tags WHERE vocab_id=?", (vocab_id,))
             for name in cleaned:
-                tag_id = self.ensure_tag(name)
+                conn.execute(
+                    "INSERT OR IGNORE INTO tags (name, is_builtin, created_at) VALUES (?, 0, ?)",
+                    (name, now),
+                )
+                row = conn.execute("SELECT id FROM tags WHERE name=?", (name,)).fetchone()
                 conn.execute(
                     "INSERT OR IGNORE INTO vocabulary_tags (vocab_id, tag_id) VALUES (?, ?)",
-                    (vocab_id, tag_id),
+                    (vocab_id, int(row["id"])),
                 )
 
     def _apply_auto_tags(

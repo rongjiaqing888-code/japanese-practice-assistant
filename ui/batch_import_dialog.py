@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 import customtkinter as ctk
 
 from database.db import Database
+from ui import theme
+from ui.windowing import present_dialog
 from utils.vocab_import import parse_vocab_bulk_text
 from utils.vocab_import_apply import apply_vocab_import
+
+DoneFn = Union[Callable[[], None], Callable[[list[int]], None]]
 
 
 class BatchImportDialog(ctk.CTkToplevel):
@@ -16,7 +20,7 @@ class BatchImportDialog(ctk.CTkToplevel):
         self,
         parent: ctk.CTk,
         db: Database,
-        on_done: Optional[Callable[[], None]] = None,
+        on_done: Optional[DoneFn] = None,
     ) -> None:
         super().__init__(parent)
         self.db = db
@@ -24,7 +28,8 @@ class BatchImportDialog(ctk.CTkToplevel):
         self.title("批量导入词库（离线）")
         self.geometry("720x560")
         self.minsize(600, 480)
-        self.transient(parent)
+        self.configure(fg_color=theme.APP_BG)
+        present_dialog(self, parent)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
@@ -60,15 +65,24 @@ class BatchImportDialog(ctk.CTkToplevel):
         suffix = f" … 共 {len(parsed.entries)} 条" if len(parsed.entries) > 12 else f" 共 {len(parsed.entries)} 条"
         self.preview.configure(text="预览：\n" + "\n".join(lines) + suffix)
 
+    def _notify(self, ids: list[int]) -> None:
+        if not self.on_done:
+            return
+        try:
+            self.on_done(ids)  # type: ignore[misc]
+        except TypeError:
+            self.on_done()  # type: ignore[misc]
+
     def _import(self) -> None:
         raw = self.text.get("1.0", "end").strip()
         if not raw:
             return
-        _, _, message = apply_vocab_import(self.db, raw)
-        if self.on_done:
-            self.on_done()
+        report, _, message = apply_vocab_import(self.db, raw)
+        ids = list(report.vocab_ids)
+        self._notify(ids)
         top = ctk.CTkToplevel(self)
         top.title("导入结果")
-        top.geometry("480x320")
+        top.geometry("480x280")
+        present_dialog(top, self)
         ctk.CTkLabel(top, text=message, justify="left", wraplength=440).pack(padx=16, pady=16, fill="both", expand=True)
         ctk.CTkButton(top, text="确定", command=top.destroy).pack(pady=8)

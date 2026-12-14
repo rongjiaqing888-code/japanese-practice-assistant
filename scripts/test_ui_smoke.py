@@ -37,8 +37,11 @@ def main() -> int:
     region = canvas.cget("scrollregion") if canvas is not None else ""
     print(f"VOCAB_DB={n}")
     print(f"CARD_WIDGETS={len(cards)}")
+    print(f"PAGE_OFFSET={app.cards_home._offset}")
     print(f"CARDS_HOST_H={host_h}")
     print(f"SCROLLREGION={region}")
+    if n > 50 and app.cards_home._offset > 50:
+        print("WARN_PAGE_TOO_LARGE")
 
     app._open_settings()
     for _ in range(12):

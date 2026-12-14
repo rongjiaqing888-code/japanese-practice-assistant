@@ -40,6 +40,7 @@ class VocabImportReport:
     updated: int = 0
     failed: int = 0
     error_lines: list[str] = field(default_factory=list)
+    vocab_ids: list[int] = field(default_factory=list)
 
 
 def is_kana_reading(text: str) -> bool:

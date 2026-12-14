@@ -29,8 +29,9 @@ def apply_vocab_import(db: Database, text: str) -> tuple[VocabImportReport, list
                     entry.category,
                 )
                 report.updated += 1
+                report.vocab_ids.append(existed_id)
             else:
-                db.add_vocabulary(
+                vid = db.add_vocabulary(
                     entry.kanji,
                     entry.reading,
                     entry.meaning_zh,
@@ -38,6 +39,7 @@ def apply_vocab_import(db: Database, text: str) -> tuple[VocabImportReport, list
                     entry.category,
                 )
                 report.added += 1
+                report.vocab_ids.append(vid)
         except (ValueError, Exception) as e:
             report.failed += 1
             report.error_lines.append(f"{entry.kanji}：{e}")

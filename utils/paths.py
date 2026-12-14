@@ -33,3 +33,25 @@ def get_chat_export_dir() -> Path:
     d = get_app_data_dir() / "chat_exports"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def get_audio_dir() -> Path:
+    d = get_app_data_dir() / "audio"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_pack_cache_dir() -> Path:
+    d = get_app_data_dir() / "packs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_resource_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(getattr(sys, "_MEIPASS"))
+    return Path(__file__).resolve().parents[1]
+
+
+def get_bundled_pack_zip(key: str) -> Path:
+    return get_resource_dir() / "data" / "packs" / f"{key}.zip"

@@ -12,3 +12,5 @@ build/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+data/minna-no-ds.yaml
+data/pack_cache/
