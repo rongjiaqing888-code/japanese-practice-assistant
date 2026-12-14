@@ -10,8 +10,10 @@ precision touchpads sometimes never reach Tk at all. We therefore:
 from __future__ import annotations
 
 import sys
+import threading
 import time
 import weakref
+from collections import deque
 from typing import Any, Callable, Optional
 
 _review_handlers: list[Callable[[Any, Any], bool]] = []
@@ -27,6 +29,13 @@ _msg_proc = None
 _last_dispatch = 0.0
 _last_sig: tuple[Any, ...] = ()
 _ctk_patched = False
+
+# Windows hook callbacks must NEVER touch Tk. Tcl/Tk is not thread-safe and
+# calling into it from a hook context can deadlock or kill the UI thread.
+# Hooks only append raw wheel data here; a timer on the Tk thread drains it.
+_wheel_queue: deque[tuple[int, int, int]] = deque()
+_queue_lock = threading.Lock()
+_pump_id: Optional[str] = None
 
 
 def register_gesture(handler: Callable[[Any, Any], bool]) -> None:
@@ -290,7 +299,17 @@ def _point_in_app(x: int, y: int) -> bool:
     return False
 
 
+def _enqueue_win_wheel(delta: int, x: int, y: int) -> None:
+    """Called from OS hook callbacks only. Must not touch Tk."""
+    if not delta:
+        return
+    with _queue_lock:
+        if len(_wheel_queue) < 512:
+            _wheel_queue.append((int(delta), int(x), int(y)))
+
+
 def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
+    """Called from the Tk thread only (via _pump_wheel_queue)."""
     root = _root
     if root is None or not delta:
         return
@@ -306,10 +325,40 @@ def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
     fake.widget = root
     fake.x_root = int(x)
     fake.y_root = int(y)
+    handle_wheel(root, fake)
+
+
+def _pump_wheel_queue() -> None:
+    global _pump_id
+    root = _root
+    if root is None:
+        _pump_id = None
+        return
+    drained: list[tuple[int, int, int]] = []
+    with _queue_lock:
+        while _wheel_queue:
+            drained.append(_wheel_queue.popleft())
+    for delta, x, y in drained:
+        try:
+            _dispatch_win_wheel(delta, x, y)
+        except Exception:
+            continue
     try:
-        root.after(0, lambda: handle_wheel(root, fake))
+        _pump_id = root.after(16, _pump_wheel_queue)
     except Exception:
-        handle_wheel(root, fake)
+        _pump_id = None
+
+
+def _start_pump(root: Any) -> None:
+    global _pump_id
+    if not sys.platform == "win32":
+        return
+    if _pump_id is not None:
+        return
+    try:
+        _pump_id = root.after(16, _pump_wheel_queue)
+    except Exception:
+        _pump_id = None
 
 
 def _patch_ctk_scroll() -> None:
@@ -408,7 +457,7 @@ def _install_ll_hook(root: Any) -> None:
                 if int(n_code) >= HC_ACTION and int(wparam) == WM_MOUSEWHEEL:
                     info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                     delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
-                    _dispatch_win_wheel(delta, int(info.pt.x), int(info.pt.y))
+                    _enqueue_win_wheel(delta, int(info.pt.x), int(info.pt.y))
             except Exception:
                 pass
             return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -424,7 +473,7 @@ def _install_ll_hook(root: Any) -> None:
                     msg = ctypes.cast(lparam, ctypes.POINTER(MSG)).contents
                     if int(msg.message) in (WM_MOUSEWHEEL, WM_POINTERWHEEL):
                         delta = ctypes.c_short((int(msg.wParam) >> 16) & 0xFFFF).value
-                        _dispatch_win_wheel(delta, int(msg.pt.x), int(msg.pt.y))
+                        _enqueue_win_wheel(delta, int(msg.pt.x), int(msg.pt.y))
             except Exception:
                 pass
             return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -508,6 +557,7 @@ def install(root: Any) -> None:
             except Exception:
                 pass
     if sys.platform == "win32":
+        _start_pump(root)
         _install_ll_hook(root)
         try:
             root.after(50, lambda: _install_ll_hook(root))
