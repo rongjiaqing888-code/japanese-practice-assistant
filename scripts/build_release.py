@@ -55,9 +55,46 @@ def main() -> None:
         *add,
         str(ROOT / "main.py"),
     ]
+    if sys.platform == "darwin":
+        entitlements = ROOT / "pack" / "macos-entitlements.plist"
+        args.extend(
+            [
+                "--osx-bundle-identifier=com.rongjiaqing.japanesepractice",
+                "--codesign-identity=-",
+            ]
+        )
+        if entitlements.exists():
+            args.append(f"--osx-entitlements-file={entitlements}")
     PyInstaller.__main__.run(args)
     dist = ROOT / "dist" / name
+    if sys.platform == "darwin":
+        _finalize_macos_app(name)
     print("built:", dist)
+
+
+def _finalize_macos_app(name: str) -> None:
+    import shutil
+    import subprocess
+
+    dist = ROOT / "dist"
+    app = dist / f"{name}.app"
+    if not app.exists():
+        candidates = list(dist.glob("*.app"))
+        if candidates:
+            app = candidates[0]
+    if not app.exists():
+        print("warning: no .app bundle produced")
+        return
+    entitlements = ROOT / "pack" / "macos-entitlements.plist"
+    cmd = ["codesign", "--force", "--deep", "--sign", "-"]
+    if entitlements.exists():
+        cmd.extend(["--entitlements", str(entitlements)])
+    cmd.append(str(app))
+    subprocess.check_call(cmd)
+    readme = ROOT / "pack" / "请先读我-Mac.txt"
+    if readme.exists():
+        shutil.copy2(readme, dist / readme.name)
+    print("signed app:", app)
 
 
 if __name__ == "__main__":

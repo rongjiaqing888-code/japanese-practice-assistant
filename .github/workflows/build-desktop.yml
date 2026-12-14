@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/build-desktop.yml"
       - "scripts/build_release.py"
+      - "pack/**"
 
 jobs:
   windows:
@@ -43,10 +44,18 @@ jobs:
       - run: python scripts/build_release.py
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      - name: Zip
+      - name: Sign and zip .app
         run: |
-          cd dist
-          zip -r japanese-practice-macos.zip "日语修行助手"
+          set -e
+          APP=$(ls -d dist/*.app | head -n 1)
+          echo "app=$APP"
+          codesign --force --deep --sign - --entitlements pack/macos-entitlements.plist "$APP" || true
+          xattr -cr "$APP" || true
+          mkdir -p dist/macos-out
+          cp -R "$APP" dist/macos-out/
+          cp pack/请先读我-Mac.txt dist/macos-out/ || true
+          cd dist/macos-out
+          zip -r ../japanese-practice-macos.zip .
       - uses: actions/upload-artifact@v4
         with:
           name: japanese-practice-macos
