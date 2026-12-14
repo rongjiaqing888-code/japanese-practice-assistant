@@ -42,6 +42,36 @@ def main() -> int:
     print(f"SCROLLREGION={region}")
     if n > 50 and app.cards_home._offset > 50:
         print("WARN_PAGE_TOO_LARGE")
+    if canvas is not None:
+        from ui.win_scroll import handle_wheel
+
+        before = canvas.yview()
+        class _E:
+            delta = -240
+            widget = canvas
+            x_root = int(canvas.winfo_rootx()) + 40
+            y_root = int(canvas.winfo_rooty()) + 40
+
+        handle_wheel(app, _E())
+        app.update()
+        after = canvas.yview()
+        print(f"WHEEL_BEFORE={before} WHEEL_AFTER={after}")
+        print(f"WHEEL_MOVED={after != before}")
+        import ui.win_scroll as ws
+        print(f"HOOK={bool(ws._hook)} MSGHOOK={bool(ws._msg_hook)}")
+        if sys.platform == "win32":
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            user32.SetCursorPos(_E.x_root, _E.y_root)
+            app.update()
+            sys_before = canvas.yview()
+            user32.mouse_event(0x0800, 0, 0, ctypes.c_uint32(-240).value, 0)
+            for _ in range(20):
+                app.update()
+            sys_after = canvas.yview()
+            print(f"SYS_WHEEL_BEFORE={sys_before} SYS_WHEEL_AFTER={sys_after}")
+            print(f"SYS_WHEEL_MOVED={sys_after != sys_before}")
 
     app._open_settings()
     for _ in range(12):

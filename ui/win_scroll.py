@@ -1,15 +1,32 @@
-"""Cross-platform two-finger / mouse-wheel scrolling."""
+"""Two-finger / mouse-wheel scrolling for CTk on Windows and Mac.
+
+Windows sends MouseWheel to the *focused* widget (often the search box), and
+precision touchpads sometimes never reach Tk at all. We therefore:
+- always resolve the widget from the pointer, not event.widget
+- register scrollable frames by screen rect
+- on Windows, install a low-level mouse hook for WM_MOUSEWHEEL
+"""
 
 from __future__ import annotations
 
 import sys
+import time
+import weakref
 from typing import Any, Callable, Optional
 
 _review_handlers: list[Callable[[Any, Any], bool]] = []
 _installed = False
 _pending: dict[int, int] = {}
 _flush_ids: dict[int, str] = {}
-_wndproc_keep: list[Any] = []
+_scrollers: list[weakref.ReferenceType[Any]] = []
+_root: Any = None
+_hook = None
+_msg_hook = None
+_hook_proc = None
+_msg_proc = None
+_last_dispatch = 0.0
+_last_sig: tuple[Any, ...] = ()
+_ctk_patched = False
 
 
 def register_gesture(handler: Callable[[Any, Any], bool]) -> None:
@@ -22,26 +39,71 @@ def unregister_gesture(handler: Callable[[Any, Any], bool]) -> None:
         _review_handlers.remove(handler)
 
 
-def widget_under_pointer(root: Any, event: Any) -> Optional[Any]:
-    x = int(getattr(event, "x_root", 0) or 0)
-    y = int(getattr(event, "y_root", 0) or 0)
-    candidates = [getattr(event, "widget", None), root]
-    for base in candidates:
-        if base is None:
+def register_scroller(widget: Any) -> None:
+    _scrollers[:] = [r for r in _scrollers if r() is not None]
+    for r in _scrollers:
+        if r() is widget:
+            _bind_scroller_wheel(widget)
+            return
+    try:
+        _scrollers.append(weakref.ref(widget))
+    except TypeError:
+        return
+    _bind_scroller_wheel(widget)
+
+
+def _on_bound_wheel(event: Any) -> Optional[str]:
+    if _root is None:
+        return None
+    return handle_wheel(_root, event)
+
+
+def _bind_scroller_wheel(widget: Any) -> None:
+    targets = [widget]
+    for name in ("_parent_canvas", "_parent_frame", "_scrollable_frame"):
+        child = getattr(widget, name, None)
+        if child is not None:
+            targets.append(child)
+    canvas = _canvas_of(widget)
+    if canvas is not None:
+        targets.append(canvas)
+    seen: set[int] = set()
+    for w in targets:
+        if w is None or id(w) in seen:
             continue
-        if isinstance(base, str):
-            try:
-                base = root.nametowidget(base)
-            except Exception:
-                continue
+        seen.add(id(w))
         try:
-            hit = base.winfo_containing(x, y)
-            if hit is not None:
-                return hit
+            w.bind("<MouseWheel>", _on_bound_wheel, add="+")
+            w.bind("<Button-4>", _on_bound_wheel, add="+")
+            w.bind("<Button-5>", _on_bound_wheel, add="+")
         except Exception:
-            continue
-    w = getattr(event, "widget", None)
-    return None if isinstance(w, str) else w
+            pass
+
+
+def _pointer_xy(root: Any, event: Any = None) -> tuple[int, int]:
+    if event is not None:
+        xr = getattr(event, "x_root", None)
+        yr = getattr(event, "y_root", None)
+        if xr is not None and yr is not None:
+            try:
+                return int(xr), int(yr)
+            except (TypeError, ValueError):
+                pass
+    try:
+        return int(root.winfo_pointerx()), int(root.winfo_pointery())
+    except Exception:
+        return 0, 0
+
+
+def widget_under_pointer(root: Any, event: Any = None) -> Optional[Any]:
+    x, y = _pointer_xy(root, event)
+    try:
+        hit = root.winfo_containing(x, y)
+        if hit is not None:
+            return hit
+    except Exception:
+        pass
+    return None
 
 
 def belongs_to(widget: Any, ancestor: Any) -> bool:
@@ -55,17 +117,26 @@ def belongs_to(widget: Any, ancestor: Any) -> bool:
     return False
 
 
+def _canvas_of(scroller: Any) -> Optional[Any]:
+    canvas = getattr(scroller, "_parent_canvas", None)
+    if canvas is not None:
+        return canvas
+    try:
+        if str(scroller.winfo_class()).lower() == "canvas":
+            return scroller
+    except Exception:
+        pass
+    return None
+
+
 def find_scroll_canvas(widget: Any) -> Optional[Any]:
     seen: set[int] = set()
     cur = widget
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        canvas = getattr(cur, "_parent_canvas", None)
+        canvas = _canvas_of(cur)
         if canvas is not None:
             return canvas
-        owner = getattr(cur, "scroll_by", None)
-        if callable(owner) and getattr(cur, "_parent_canvas", None) is not None:
-            return cur._parent_canvas
         try:
             cls = str(cur.winfo_class())
         except Exception:
@@ -85,6 +156,32 @@ def find_smooth_frame(widget: Any) -> Optional[Any]:
             return cur
         cur = getattr(cur, "master", None)
     return None
+
+
+def _scroller_at(x: int, y: int) -> Optional[Any]:
+    best = None
+    best_area = 10**18
+    live: list[weakref.ReferenceType[Any]] = []
+    for ref in _scrollers:
+        w = ref()
+        if w is None:
+            continue
+        live.append(ref)
+        try:
+            if not w.winfo_ismapped():
+                continue
+            x0, y0 = int(w.winfo_rootx()), int(w.winfo_rooty())
+            wdt, hgt = int(w.winfo_width()), int(w.winfo_height())
+        except Exception:
+            continue
+        if wdt < 8 or hgt < 8:
+            continue
+        if x0 <= x < x0 + wdt and y0 <= y < y0 + hgt:
+            area = wdt * hgt
+            if area < best_area:
+                best, best_area = w, area
+    _scrollers[:] = live
+    return best
 
 
 def _native_text(widget: Any) -> bool:
@@ -112,14 +209,14 @@ def scroll_steps(event: Any) -> int:
     if delta == 0:
         return 0
     if sys.platform == "darwin":
-        # macOS two-finger: small signed deltas, natural direction
         step = -int(delta)
         if step == 0:
             step = -1 if delta > 0 else 1
         return step
-    # Windows mouse wheel is usually ±120; precision pads send smaller bursts.
-    if abs(delta) >= 120:
-        return -1 if delta > 0 else 1
+    # Windows: ±120 per notch; precision pads send ±10..±120.
+    if abs(delta) >= 80:
+        n = int(round(abs(delta) / 120.0)) or 1
+        return -n if delta > 0 else n
     return -1 if delta > 0 else 1
 
 
@@ -131,12 +228,20 @@ def scroll_canvas(canvas: Any, event: Any) -> None:
 
 
 def queue_canvas_scroll(canvas: Any, steps: int) -> None:
+    if not steps:
+        return
+    try:
+        canvas.configure(yscrollincrement=36)
+        canvas.yview_scroll(int(steps), "units")
+        return
+    except Exception:
+        pass
     key = id(canvas)
     _pending[key] = _pending.get(key, 0) + steps
     if key in _flush_ids:
         return
     try:
-        _flush_ids[key] = canvas.after(16, lambda c=canvas, k=key: _flush_canvas(c, k))
+        _flush_ids[key] = canvas.after(1, lambda c=canvas, k=key: _flush_canvas(c, k))
     except Exception:
         _flush_canvas(canvas, key)
 
@@ -147,7 +252,7 @@ def _flush_canvas(canvas: Any, key: int) -> None:
     if not steps:
         return
     try:
-        canvas.configure(yscrollincrement=24)
+        canvas.configure(yscrollincrement=28)
     except Exception:
         pass
     try:
@@ -160,28 +265,93 @@ def _flush_canvas(canvas: Any, key: int) -> None:
 
 
 def enable_win_compositing(window: Any) -> None:
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
+    return
 
-        hwnd = int(window.winfo_id())
-        user32 = ctypes.windll.user32
-        GWL_EXSTYLE = -20
-        WS_EX_COMPOSITED = 0x02000000
-        WS_EX_LAYERED = 0x00080000
-        get_long = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
-        set_long = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
-        style = get_long(hwnd, GWL_EXSTYLE)
-        # COMPOSITED reduces child-window tearing; avoid LAYERED which can blank CTk.
-        set_long(hwnd, GWL_EXSTYLE, style | WS_EX_COMPOSITED)
-        _ = WS_EX_LAYERED
+
+def _point_in_app(x: int, y: int) -> bool:
+    if _scroller_at(x, y) is not None:
+        return True
+    root = _root
+    if root is None:
+        return False
+    windows = [root]
+    try:
+        windows.extend(w for w in root.winfo_children() if str(w.winfo_class()).lower() == "toplevel")
     except Exception:
         pass
+    for win in windows:
+        try:
+            x0, y0 = int(win.winfo_rootx()), int(win.winfo_rooty())
+            wdt, hgt = int(win.winfo_width()), int(win.winfo_height())
+        except Exception:
+            continue
+        if x0 <= x < x0 + wdt and y0 <= y < y0 + hgt:
+            return True
+    return False
 
 
-def _install_win32_wheel_hook(root: Any) -> None:
+def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
+    root = _root
+    if root is None or not delta:
+        return
+    if not _point_in_app(x, y):
+        return
+
+    class E:
+        pass
+
+    fake = E()
+    fake.delta = int(delta)
+    fake.num = None
+    fake.widget = root
+    fake.x_root = int(x)
+    fake.y_root = int(y)
+    try:
+        root.after(0, lambda: handle_wheel(root, fake))
+    except Exception:
+        handle_wheel(root, fake)
+
+
+def _patch_ctk_scroll() -> None:
+    global _ctk_patched
+    if _ctk_patched:
+        return
+    try:
+        from customtkinter.windows.widgets.ctk_scrollable_frame import CTkScrollableFrame
+    except Exception:
+        return
+    _ctk_patched = True
+    orig = CTkScrollableFrame._check_if_valid_scroll
+
+    def _check(self, widget):  # type: ignore[no-untyped-def]
+        try:
+            frame = getattr(self, "_parent_frame", self)
+            x, y = int(frame.winfo_pointerx()), int(frame.winfo_pointery())
+            x0, y0 = int(frame.winfo_rootx()), int(frame.winfo_rooty())
+            wdt, hgt = int(frame.winfo_width()), int(frame.winfo_height())
+            if x0 <= x < x0 + wdt and y0 <= y < y0 + hgt:
+                return True
+        except Exception:
+            pass
+        try:
+            return orig(self, widget)
+        except Exception:
+            return False
+
+    def _wheel(self, event):  # type: ignore[no-untyped-def]
+        if _root is not None:
+            handle_wheel(_root, event)
+        return "break"
+
+    CTkScrollableFrame._check_if_valid_scroll = _check
+    CTkScrollableFrame._mouse_wheel_all = _wheel
+
+
+def _install_ll_hook(root: Any) -> None:
+    global _hook, _msg_hook, _hook_proc, _msg_proc
     if sys.platform != "win32":
+        return
+    if _hook and _msg_hook:
         return
     try:
         import ctypes
@@ -189,58 +359,98 @@ def _install_win32_wheel_hook(root: Any) -> None:
     except Exception:
         return
 
+    WH_MOUSE_LL = 14
+    WH_GETMESSAGE = 3
     WM_MOUSEWHEEL = 0x020A
-    WM_MOUSEHWHEEL = 0x020E
+    WM_POINTERWHEEL = 0x024E
+    HC_ACTION = 0
+    PM_REMOVE = 0x0001
+    ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+    LRESULT = ctypes.c_ssize_t
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class MSLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("pt", POINT),
+            ("mouseData", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class MSG(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", ctypes.c_void_p),
+            ("message", wintypes.UINT),
+            ("wParam", ctypes.c_size_t),
+            ("lParam", ctypes.c_ssize_t),
+            ("time", wintypes.DWORD),
+            ("pt", POINT),
+        ]
+
+    HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
     user32 = ctypes.windll.user32
-    GWLP_WNDPROC = -4
+    kernel32 = ctypes.windll.kernel32
+    user32.SetWindowsHookExW.restype = ctypes.c_void_p
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, wintypes.DWORD]
+    user32.CallNextHookEx.restype = LRESULT
+    user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    hmod = ctypes.c_void_p(int(getattr(sys, "dllhandle", 0) or 0))
 
-    LRESULT = ctypes.c_longlong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
-    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    set_long = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
-    call_proc = getattr(user32, "CallWindowProcW")
+    if _hook_proc is None:
 
-    def dispatch_delta(delta: int) -> None:
-        class E:
-            pass
+        @HOOKPROC
+        def ll_proc(n_code, wparam, lparam):
+            try:
+                if int(n_code) >= HC_ACTION and int(wparam) == WM_MOUSEWHEEL:
+                    info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                    delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
+                    _dispatch_win_wheel(delta, int(info.pt.x), int(info.pt.y))
+            except Exception:
+                pass
+            return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
-        fake = E()
-        fake.delta = delta
-        fake.num = None
-        fake.widget = root
-        try:
-            fake.x_root = root.winfo_pointerx()
-            fake.y_root = root.winfo_pointery()
-        except Exception:
-            fake.x_root = 0
-            fake.y_root = 0
-        handle_wheel(root, fake)
+        _hook_proc = ll_proc
 
-    def make_proc(old_ptr: int) -> Any:
-        @WNDPROC
-        def wndproc(hwnd, msg, wparam, lparam):
-            if msg in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
-                delta = ctypes.c_short((wparam >> 16) & 0xFFFF).value
-                if msg == WM_MOUSEWHEEL and delta:
-                    try:
-                        root.after_idle(lambda d=delta: dispatch_delta(d))
-                    except Exception:
-                        pass
-            return call_proc(WNDPROC(old_ptr) if False else old_ptr, hwnd, msg, wparam, lparam)
+    if _msg_proc is None:
 
-        return wndproc
+        @HOOKPROC
+        def msg_proc(n_code, wparam, lparam):
+            try:
+                if int(n_code) >= HC_ACTION and int(wparam) == PM_REMOVE:
+                    msg = ctypes.cast(lparam, ctypes.POINTER(MSG)).contents
+                    if int(msg.message) in (WM_MOUSEWHEEL, WM_POINTERWHEEL):
+                        delta = ctypes.c_short((int(msg.wParam) >> 16) & 0xFFFF).value
+                        _dispatch_win_wheel(delta, int(msg.pt.x), int(msg.pt.y))
+            except Exception:
+                pass
+            return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
-    try:
-        hwnd = wintypes.HWND(int(root.winfo_id()))
-        old = set_long(hwnd, GWLP_WNDPROC, 0)
-        set_long(hwnd, GWLP_WNDPROC, old)
-        proc = make_proc(old)
-        _wndproc_keep.append(proc)
-        set_long(hwnd, GWLP_WNDPROC, proc)
-    except Exception:
-        return
+        _msg_proc = msg_proc
+
+    if not _hook:
+        _hook = user32.SetWindowsHookExW(WH_MOUSE_LL, _hook_proc, hmod, 0)
+        if not _hook:
+            _hook = user32.SetWindowsHookExW(WH_MOUSE_LL, _hook_proc, None, 0)
+    if not _msg_hook:
+        tid = kernel32.GetCurrentThreadId()
+        _msg_hook = user32.SetWindowsHookExW(WH_GETMESSAGE, _msg_proc, None, tid)
 
 
 def handle_wheel(root: Any, event: Any) -> Optional[str]:
+    global _last_dispatch, _last_sig
+    x, y = _pointer_xy(root, event)
+    delta = int(getattr(event, "delta", 0) or 0)
+    now = time.perf_counter()
+    sig = (delta, x // 4, y // 4)
+    if sig == _last_sig and (now - _last_dispatch) < 0.008:
+        return "break"
+    _last_sig = sig
+    _last_dispatch = now
+
     target = widget_under_pointer(root, event)
     for handler in list(_review_handlers):
         try:
@@ -248,13 +458,30 @@ def handle_wheel(root: Any, event: Any) -> Optional[str]:
                 return "break"
         except Exception:
             continue
-    if target is None or _native_text(target):
+    if target is not None and _native_text(target):
         return None
-    smooth = find_smooth_frame(target)
+    smooth = find_smooth_frame(target) if target is not None else None
     if smooth is not None:
         smooth.scroll_by(scroll_steps(event))
         return "break"
-    canvas = find_scroll_canvas(target)
+    canvas = find_scroll_canvas(target) if target is not None else None
+    if canvas is None:
+        hit = _scroller_at(x, y)
+        if hit is not None:
+            canvas = _canvas_of(hit) or find_scroll_canvas(hit)
+    if canvas is None:
+        # Pointer over toolbar/sidebar: still scroll the main list if any.
+        live = [r() for r in _scrollers if r() is not None]
+        mapped = []
+        for w in live:
+            try:
+                if w.winfo_ismapped() and int(w.winfo_height()) > 40:
+                    mapped.append(w)
+            except Exception:
+                continue
+        if mapped:
+            mapped.sort(key=lambda w: int(w.winfo_width()) * int(w.winfo_height()), reverse=True)
+            canvas = _canvas_of(mapped[0])
     if canvas is None:
         return None
     scroll_canvas(canvas, event)
@@ -262,15 +489,28 @@ def handle_wheel(root: Any, event: Any) -> Optional[str]:
 
 
 def install(root: Any) -> None:
-    global _installed
-    if _installed:
-        return
-    _installed = True
+    global _installed, _root
+    _root = root
+    _patch_ctk_scroll()
 
     def on_wheel(event: Any) -> Optional[str]:
         return handle_wheel(root, event)
 
-    root.bind_all("<MouseWheel>", on_wheel, add="+")
-    root.bind_all("<Button-4>", on_wheel, add="+")
-    root.bind_all("<Button-5>", on_wheel, add="+")
-    # Do not set WS_EX_COMPOSITED: it hides CTk child windows and buries dialogs.
+    if not _installed:
+        _installed = True
+        root.bind_all("<MouseWheel>", on_wheel, add="+")
+        root.bind_all("<Shift-MouseWheel>", on_wheel, add="+")
+        root.bind_all("<Button-4>", on_wheel, add="+")
+        root.bind_all("<Button-5>", on_wheel, add="+")
+        for cls in ("Canvas", "Frame", "Label", "Button", "Toplevel", "Entry", "Text"):
+            try:
+                root.bind_class(cls, "<MouseWheel>", on_wheel, add="+")
+            except Exception:
+                pass
+    if sys.platform == "win32":
+        _install_ll_hook(root)
+        try:
+            root.after(50, lambda: _install_ll_hook(root))
+            root.after(400, lambda: _install_ll_hook(root))
+        except Exception:
+            pass

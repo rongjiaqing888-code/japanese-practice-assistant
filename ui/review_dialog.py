@@ -12,7 +12,7 @@ from database.db import Database, Vocabulary
 from ui import theme
 from ui.widgets.lookup_sheet import LookupResultSheet
 from ui.windowing import present_dialog
-from ui.win_scroll import belongs_to, register_gesture, scroll_canvas, find_scroll_canvas, find_smooth_frame, unregister_gesture
+from ui.win_scroll import belongs_to, register_gesture, register_scroller, scroll_canvas, find_scroll_canvas, find_smooth_frame, unregister_gesture
 
 
 class ReviewDialog(ctk.CTkToplevel):
@@ -80,6 +80,7 @@ class ReviewDialog(ctk.CTkToplevel):
         self.sheet_host = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.sheet_host.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 4))
         self.sheet_host.grid_columnconfigure(0, weight=1)
+        register_scroller(self.sheet_host)
         self.result_sheet = LookupResultSheet(
             self.sheet_host,
             show_toolbar=False,

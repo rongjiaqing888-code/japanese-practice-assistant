@@ -20,6 +20,7 @@ from ui.tag_packs_dialog import TagPacksDialog
 from ui.vocabulary_tab import VocabEditDialog
 from ui.widgets.lookup_sheet import LookupResultSheet
 from ui.widgets.smart_search import SmartSearchBar
+from ui.win_scroll import register_scroller
 from ui.windowing import present_dialog
 from utils.enrich_queue import ids_missing_modules, is_running, snapshot, start as start_enrich
 from utils.review_sort import bucket_title, review_bucket
@@ -71,6 +72,7 @@ class WordCardsHome(ctk.CTkFrame):
         self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll.grid(row=2, column=0, sticky="nsew", padx=4, pady=(0, 8))
         self.scroll.grid_columnconfigure(0, weight=1)
+        register_scroller(self.scroll)
         self.cards_host = ctk.CTkFrame(self.scroll, fg_color="transparent")
         self.cards_host.grid(row=0, column=0, sticky="nsew")
         self.cards_host.grid_columnconfigure(0, weight=1)
@@ -81,7 +83,13 @@ class WordCardsHome(ctk.CTkFrame):
             canvas.bind("<MouseWheel>", self._on_scroll_maybe, add="+")
             canvas.bind("<Button-4>", self._on_scroll_maybe, add="+")
             canvas.bind("<Button-5>", self._on_scroll_maybe, add="+")
+        self.bind("<MouseWheel>", self._on_home_wheel, add="+")
         self.refresh()
+
+    def _on_home_wheel(self, event: Any) -> Optional[str]:
+        from ui.win_scroll import handle_wheel
+
+        return handle_wheel(self.winfo_toplevel(), event)
 
     def _build_toolbar(self) -> None:
         from ui.widgets.spinner import BusySpinner
