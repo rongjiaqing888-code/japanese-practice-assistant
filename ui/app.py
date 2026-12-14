@@ -10,7 +10,8 @@ from ui import theme
 from ui.review_dialog import ReviewDialog
 from ui.settings_dialog import SettingsDialog
 from ui.onboarding import OnboardingDialog
-from ui.win_scroll import enable_win_compositing, install as install_win_scroll
+from ui.win_scroll import install as install_win_scroll
+from ui.windowing import present_dialog
 from ui.word_cards_home import WordCardsHome
 
 
@@ -100,8 +101,9 @@ class JapanesePracticeApp(ctk.CTk):
             get_settings=lambda: self.settings,
         )
         self.cards_home.pack(fill="both", expand=True)
-        self.after(400, lambda: enable_win_compositing(self))
-        self.after(700, self._maybe_onboarding)
+        self._onboard_dlg = None
+        self._settings_dlg = None
+        self.after(500, self._maybe_onboarding)
 
     def _maybe_onboarding(self) -> None:
         if self.settings.tutorial_done:
@@ -109,12 +111,21 @@ class JapanesePracticeApp(ctk.CTk):
         self._open_onboarding(mark_done=True)
 
     def _open_onboarding(self, *_args, mark_done: bool = False) -> None:
+        dlg = getattr(self, "_onboard_dlg", None)
+        if dlg is not None:
+            try:
+                if dlg.winfo_exists():
+                    present_dialog(dlg, self)
+                    return
+            except Exception:
+                pass
+
         def done() -> None:
             if mark_done or not self.settings.tutorial_done:
                 self.settings.tutorial_done = True
                 save_settings(self.settings)
 
-        OnboardingDialog(self, done)
+        self._onboard_dlg = OnboardingDialog(self, done)
 
     def _on_nav(self, value: str) -> None:
         if value == "复习":
@@ -125,6 +136,15 @@ class JapanesePracticeApp(ctk.CTk):
         ReviewDialog(self, self.db, on_close_refresh=self.cards_home.refresh)
 
     def _open_settings(self) -> None:
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None:
+            try:
+                if dlg.winfo_exists():
+                    present_dialog(dlg, self)
+                    return
+            except Exception:
+                pass
+
         def on_saved(s: AppSettings) -> None:
             self.settings = s
             save_settings(s)
@@ -133,4 +153,9 @@ class JapanesePracticeApp(ctk.CTk):
             except ValueError:
                 pass
 
-        SettingsDialog(self, self.settings, on_saved)
+        try:
+            self._settings_dlg = SettingsDialog(self, self.settings, on_saved)
+        except Exception as exc:
+            from tkinter import messagebox
+
+            messagebox.showerror("设置", f"无法打开设置：{exc}")

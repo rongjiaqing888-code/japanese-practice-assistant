@@ -43,8 +43,9 @@ class VocabEditDialog(ctk.CTkToplevel):
         self.title(title)
         self.geometry("560x580")
         self.resizable(False, False)
-        self.transient(parent.winfo_toplevel())
-        self.grab_set()
+        from ui.windowing import present_dialog
+
+        present_dialog(self, parent.winfo_toplevel())
         self.configure(fg_color=theme.APP_BG)
         self.grid_columnconfigure(1, weight=1)
 

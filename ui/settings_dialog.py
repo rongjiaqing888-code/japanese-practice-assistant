@@ -7,6 +7,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from config.settings import DEFAULT_GROQ_MODEL, DEFAULT_GROQ_URL, AppSettings, save_settings
+from ui.windowing import present_dialog
 
 
 class SettingsDialog(ctk.CTkToplevel):
@@ -17,8 +18,6 @@ class SettingsDialog(ctk.CTkToplevel):
         self.title("设置")
         self.geometry("560x460")
         self.resizable(False, False)
-        self.transient(parent)
-        self.grab_set()
 
         self.grid_columnconfigure(1, weight=1)
 
@@ -27,7 +26,10 @@ class SettingsDialog(ctk.CTkToplevel):
         )
         self.api_key_entry = ctk.CTkEntry(self, show="*", placeholder_text="gsk_...")
         self.api_key_entry.grid(row=0, column=1, padx=16, pady=(20, 8), sticky="ew")
-        self.api_key_entry.insert(0, settings.groq_api_key or settings.api_key)
+        try:
+            self.api_key_entry.insert(0, settings.groq_api_key or settings.api_key or "")
+        except Exception:
+            pass
 
         ctk.CTkLabel(self, text="API 地址", anchor="w").grid(row=1, column=0, padx=16, pady=8, sticky="w")
         self.base_url_entry = ctk.CTkEntry(self)
@@ -57,6 +59,7 @@ class SettingsDialog(ctk.CTkToplevel):
         btn_frame.grid(row=5, column=0, columnspan=2, padx=16, pady=(8, 20), sticky="e")
         ctk.CTkButton(btn_frame, text="取消", width=100, command=self.destroy).pack(side="right", padx=(8, 0))
         ctk.CTkButton(btn_frame, text="保存", width=100, command=self._save).pack(side="right")
+        present_dialog(self, parent)
 
     def _save(self) -> None:
         key = self.api_key_entry.get().strip()

@@ -273,8 +273,4 @@ def install(root: Any) -> None:
     root.bind_all("<MouseWheel>", on_wheel, add="+")
     root.bind_all("<Button-4>", on_wheel, add="+")
     root.bind_all("<Button-5>", on_wheel, add="+")
-    try:
-        root.after(200, lambda: enable_win_compositing(root))
-    except Exception:
-        pass
-    # Win32 subclass is easy to crash Tk; keep bind_all + coalesced canvas as the safe path.
+    # Do not set WS_EX_COMPOSITED: it hides CTk child windows and buries dialogs.

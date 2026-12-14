@@ -35,7 +35,6 @@ class VocabDetailDialog(ctk.CTkToplevel):
         self.title("词条详情")
         self.geometry("640x560")
         self.minsize(520, 440)
-        self.transient(parent)
         self.configure(fg_color=theme.APP_BG)
 
         self.grid_columnconfigure(0, weight=1)
@@ -116,6 +115,9 @@ class VocabDetailDialog(ctk.CTkToplevel):
         )
 
         self._load_vocab(vocab_id)
+        from ui.windowing import present_dialog
+
+        present_dialog(self, parent)
 
     def _load_vocab(self, vocab_id: int) -> None:
         self._vocab_id = vocab_id

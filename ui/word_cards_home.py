@@ -19,9 +19,9 @@ from ui.review_dialog import ReviewDialog
 from ui.tag_packs_dialog import TagPacksDialog
 from ui.vocab_detail_dialog import VocabDetailDialog
 from ui.vocabulary_tab import VocabEditDialog
-from ui.smooth_scroll import SmoothScrollFrame
 from ui.widgets.lookup_sheet import LookupResultSheet
 from ui.widgets.smart_search import SmartSearchBar
+from ui.windowing import present_dialog
 from utils.review_sort import bucket_title, review_bucket
 
 
@@ -47,12 +47,14 @@ class WordCardsHome(ctk.CTkFrame):
         self._search_query = ""
         self._busy = False
         self._last_query = ""
+        self._last_cols: Optional[int] = None
+        self._resize_id: Optional[str] = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
         self._build_toolbar()
-        self.scroll = SmoothScrollFrame(self, fg_color="transparent")
+        self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll.grid(row=1, column=0, sticky="nsew", padx=4, pady=8)
         self.scroll.grid_columnconfigure(0, weight=1)
         self.result_sheet = LookupResultSheet(
@@ -163,6 +165,17 @@ class WordCardsHome(ctk.CTkFrame):
         return max(1, min(4, w // (self.CARD_W + 20)))
 
     def _on_resize(self, _event: Optional[ctk.Event] = None) -> None:
+        if self._resize_id:
+            self.after_cancel(self._resize_id)
+        self._resize_id = self.after(120, self._relayout_if_needed)
+
+    def _relayout_if_needed(self) -> None:
+        self._resize_id = None
+        cols = self._columns_for_width()
+        if cols == self._last_cols:
+            if hasattr(self.scroll, "_sync_region"):
+                self.scroll._sync_region()
+            return
         if getattr(self, "_entries", None):
             self._layout_entries()
 
@@ -201,6 +214,7 @@ class WordCardsHome(ctk.CTkFrame):
             return
 
         cols = self._columns_for_width()
+        self._last_cols = cols
         for c in range(cols):
             self.cards_host.grid_columnconfigure(c, weight=1, uniform="card_col")
 
@@ -428,8 +442,7 @@ class WordCardsHome(ctk.CTkFrame):
         dlg = ctk.CTkToplevel(self.winfo_toplevel())
         dlg.title("标为已复习")
         dlg.geometry("420x180")
-        dlg.transient(self.winfo_toplevel())
-        dlg.grab_set()
+        present_dialog(dlg, self.winfo_toplevel())
         ctk.CTkLabel(
             dlg,
             text=f"将 {n} 个从未复习的词标为已复习。\n不会从词库删除，只是移出「建议复习」。",

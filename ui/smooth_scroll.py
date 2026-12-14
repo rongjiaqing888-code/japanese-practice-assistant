@@ -89,12 +89,25 @@ class SmoothScrollFrame(ctk.CTkFrame):
         self._parent_canvas.itemconfigure(self._win, width=max(1, event.width))
         self._sync_region()
 
+    def _content_height(self) -> int:
+        self.update_idletasks()
+        bottom = 1
+        for child in self.winfo_children():
+            try:
+                child.update_idletasks()
+                bottom = max(
+                    bottom,
+                    int(child.winfo_y()) + max(int(child.winfo_reqheight()), int(child.winfo_height())),
+                )
+            except Exception:
+                continue
+        return max(bottom, int(self.winfo_reqheight() or 1), 1)
+
     def _sync_region(self) -> None:
         try:
-            self.update_idletasks()
-            h = int(self.winfo_reqheight() or 0)
-            w = max(1, self._parent_canvas.winfo_width())
-            self._parent_canvas.configure(scrollregion=(0, 0, w, max(h, 1)))
-            self._parent_canvas.itemconfigure(self._win, width=w)
+            h = self._content_height()
+            w = max(1, int(self._parent_canvas.winfo_width() or 1))
+            self._parent_canvas.itemconfigure(self._win, width=w, height=h)
+            self._parent_canvas.configure(scrollregion=(0, 0, w, h))
         except Exception:
             pass

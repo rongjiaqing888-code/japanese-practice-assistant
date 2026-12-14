@@ -10,8 +10,8 @@ import customtkinter as ctk
 
 from database.db import Database, Vocabulary
 from ui import theme
-from ui.smooth_scroll import SmoothScrollFrame
 from ui.widgets.lookup_sheet import LookupResultSheet
+from ui.windowing import present_dialog
 from ui.win_scroll import belongs_to, register_gesture, scroll_canvas, find_scroll_canvas, find_smooth_frame, unregister_gesture
 
 
@@ -41,8 +41,8 @@ class ReviewDialog(ctk.CTkToplevel):
         self.title("复习模式")
         self.geometry("880x720")
         self.minsize(720, 560)
-        self.transient(parent)
         self.configure(fg_color=theme.APP_BG)
+        present_dialog(self, parent)
 
         if not self.items:
             ctk.CTkLabel(self, text="没有可复习的词汇，请先添加或调整筛选。").pack(padx=24, pady=24)
@@ -77,7 +77,7 @@ class ReviewDialog(ctk.CTkToplevel):
         )
         self.hint_label.pack(pady=(0, 20))
 
-        self.sheet_host = SmoothScrollFrame(self, fg_color="transparent")
+        self.sheet_host = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.sheet_host.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 4))
         self.sheet_host.grid_columnconfigure(0, weight=1)
         self.result_sheet = LookupResultSheet(
@@ -121,12 +121,6 @@ class ReviewDialog(ctk.CTkToplevel):
         self.bind("<space>", lambda _e: self._next())
         register_gesture(self._on_trackpad)
         self.focus_set()
-        try:
-            from ui.win_scroll import enable_win_compositing
-
-            self.after(200, lambda: enable_win_compositing(self))
-        except Exception:
-            pass
 
     def _on_mode_change(self, value: str) -> None:
         self.mode = self.MODE_READING if value == "看汉字猜读音" else self.MODE_WORD

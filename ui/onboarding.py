@@ -7,6 +7,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from ui import theme
+from ui.windowing import present_dialog
 
 STEPS = [
     (
@@ -36,8 +37,6 @@ class OnboardingDialog(ctk.CTkToplevel):
         self.title("新手教程")
         self.geometry("520x340")
         self.resizable(False, False)
-        self.transient(parent)
-        self.grab_set()
         self.configure(fg_color=theme.APP_BG)
 
         ctk.CTkLabel(
@@ -65,6 +64,7 @@ class OnboardingDialog(ctk.CTkToplevel):
         self.next_btn.pack(side="right")
         self._render()
         self.protocol("WM_DELETE_WINDOW", self._finish)
+        present_dialog(self, parent)
 
     def _render(self) -> None:
         title, body = STEPS[self._i]
