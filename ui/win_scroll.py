@@ -9,6 +9,7 @@ precision touchpads sometimes never reach Tk at all. We therefore:
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -34,9 +35,46 @@ _ctk_patched = False
 # Windows hook callbacks must NEVER touch Tk. Tcl/Tk is not thread-safe and
 # calling into it from a hook context can deadlock or kill the UI thread.
 # Hooks only append raw wheel data here; a timer on the Tk thread drains it.
-_wheel_queue: deque[tuple[int, int, int]] = deque()
+_wheel_queue: deque[tuple[int, int, int, str]] = deque()
 _queue_lock = threading.Lock()
 _pump_id: Optional[str] = None
+
+# --- Runtime self-diagnostics ------------------------------------------------
+# Writes to a log in the app's own user data dir. This runs inside the real
+# desktop app process, so it captures the actual touchpad behaviour that a
+# sandboxed/headless test process can never see. Kept tiny and failure-safe.
+_DIAG_PATH = os.path.join(
+    os.environ.get("APPDATA", os.path.expanduser("~")),
+    "JapanesePracticeAssistant",
+    "scroll_diag.log",
+)
+_DIAG_MAX = 4000
+_diag_on = os.environ.get("JP_SCROLL_DIAG", "1") != "0"
+
+
+def diag(msg: str) -> None:
+    if not _diag_on:
+        return
+    try:
+        os.makedirs(os.path.dirname(_DIAG_PATH), exist_ok=True)
+        with open(_DIAG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{time.time():.3f} {msg}\n")
+            if f.tell() > _DIAG_MAX * 120:
+                f.seek(0)
+                f.truncate(0)
+    except Exception:
+        pass
+
+
+def diag_reset() -> None:
+    if not _diag_on:
+        return
+    try:
+        os.makedirs(os.path.dirname(_DIAG_PATH), exist_ok=True)
+        with open(_DIAG_PATH, "w", encoding="utf-8") as f:
+            f.write(f"=== scroll diag {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    except Exception:
+        pass
 
 
 def register_gesture(handler: Callable[[Any, Any], bool]) -> None:
@@ -300,13 +338,13 @@ def _point_in_app(x: int, y: int) -> bool:
     return False
 
 
-def _enqueue_win_wheel(delta: int, x: int, y: int) -> None:
-    """Called from OS hook callbacks only. Must not touch Tk."""
+def _enqueue_win_wheel(delta: int, x: int, y: int, source: str = "hook") -> None:
+    """Called from OS hook callbacks only. Must not touch Tk or do file I/O."""
     if not delta:
         return
     with _queue_lock:
         if len(_wheel_queue) < 512:
-            _wheel_queue.append((int(delta), int(x), int(y)))
+            _wheel_queue.append((int(delta), int(x), int(y), source))
 
 
 def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
@@ -315,6 +353,7 @@ def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
     if root is None or not delta:
         return
     if not _point_in_app(x, y):
+        diag(f"DISPATCH DROPPED not_in_app x={x} y={y}")
         return
 
     class E:
@@ -335,24 +374,29 @@ def _pump_wheel_queue() -> None:
     if root is None:
         _pump_id = None
         return
-    drained: list[tuple[int, int, int]] = []
+    drained: list[tuple[int, int, int, str]] = []
     with _queue_lock:
         while _wheel_queue:
             drained.append(_wheel_queue.popleft())
     if drained:
-        # Precision touchpads emit many small deltas per gesture. Sum them into
-        # one displacement so none are lost to the per-event dedup guard, and
-        # clamp so a single fast flick cannot jump hundreds of rows.
-        total = sum(d for d, _x, _y in drained)
+        total = sum(d for d, _x, _y, _s in drained)
+        srcs: dict[str, int] = {}
+        for _d, _x, _y, _s in drained:
+            srcs[_s] = srcs.get(_s, 0) + 1
+        diag(f"PUMP n={len(drained)} src={srcs} total={total}")
         if total:
             steps = int(round(abs(total) / 120.0)) or 1
             steps = min(steps, 8)
             signed = -120 * steps if total < 0 else 120 * steps
             _x, _y = drained[-1][1], drained[-1][2]
+            diag(
+                f"PUMP dispatch signed={signed} steps={steps} "
+                f"point_in_app={_point_in_app(_x, _y)}"
+            )
             try:
                 _dispatch_win_wheel(signed, _x, _y)
-            except Exception:
-                pass
+            except Exception as e:
+                diag(f"PUMP dispatch ERR {type(e).__name__}: {e}")
     try:
         _pump_id = root.after(16, _pump_wheel_queue)
     except Exception:
@@ -467,7 +511,7 @@ def _install_ll_hook(root: Any) -> None:
                 if int(n_code) >= HC_ACTION and int(wparam) == WM_MOUSEWHEEL:
                     info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                     delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
-                    _enqueue_win_wheel(delta, int(info.pt.x), int(info.pt.y))
+                    _enqueue_win_wheel(delta, int(info.pt.x), int(info.pt.y), "ll")
             except Exception:
                 pass
             return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -483,7 +527,8 @@ def _install_ll_hook(root: Any) -> None:
                     msg = ctypes.cast(lparam, ctypes.POINTER(MSG)).contents
                     if int(msg.message) in (WM_MOUSEWHEEL, WM_POINTERWHEEL):
                         delta = ctypes.c_short((int(msg.wParam) >> 16) & 0xFFFF).value
-                        _enqueue_win_wheel(delta, int(msg.pt.x), int(msg.pt.y))
+                        src = "pw" if int(msg.message) == WM_POINTERWHEEL else "msg"
+                        _enqueue_win_wheel(delta, int(msg.pt.x), int(msg.pt.y), src)
             except Exception:
                 pass
             return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -501,41 +546,39 @@ def _install_ll_hook(root: Any) -> None:
 
 def handle_wheel(root: Any, event: Any, from_hook: bool = False) -> Optional[str]:
     global _last_dispatch, _last_sig, _last_hook_dispatch
+    x, y = _pointer_xy(root, event)
+    delta = int(getattr(event, "delta", 0) or 0)
+    diag(f"HW from_hook={from_hook} delta={delta} x={x} y={y}")
     if from_hook:
-        # Hook events are already coalesced into one displacement per pump.
-        # Mark the hook as live so the native duplicate below can be dropped,
-        # and skip the per-event dedup (it used to swallow touchpad bursts).
+        # Hook path: coalesced into one displacement per pump. Mark live so
+        # the native duplicate can be dropped. NEVER apply signature dedup
+        # here -- precision touchpads emit many identical small deltas and a
+        # signature guard drops all but the first ("scrolls a bit then stops").
         _last_hook_dispatch = time.perf_counter()
     else:
         now = time.perf_counter()
-        # A physical scroll reaches us twice on Windows: once via the OS hook
-        # and once via Tk's native binding. If the hook just dispatched, drop
-        # this native echo. If the hook is not delivering (hook blocked/failed),
-        # _last_hook_dispatch stays stale and the native path becomes the
-        # fallback, so scrolling still works.
+        # A physical scroll reaches us twice: OS hook + Tk native binding.
+        # Drop the native echo ONLY if the hook dispatched very recently.
+        # Crucially: NO signature-based dedup. It is fatal for touchpad bursts.
         if (
             sys.platform == "win32"
             and (_hook or _msg_hook)
-            and (now - _last_hook_dispatch) < 0.12
+            and (now - _last_hook_dispatch) < 0.15
         ):
+            diag("HW native echo dropped (hook live)")
             return "break"
-        x, y = _pointer_xy(root, event)
-        delta = int(getattr(event, "delta", 0) or 0)
-        sig = (delta, x // 4, y // 4)
-        if sig == _last_sig and (now - _last_dispatch) < 0.008:
-            return "break"
-        _last_sig = sig
-        _last_dispatch = now
-    x, y = _pointer_xy(root, event)
 
     target = widget_under_pointer(root, event)
+    diag(f"HW target={type(target).__name__ if target else None} handlers={len(_review_handlers)}")
     for handler in list(_review_handlers):
         try:
             if handler(event, target):
+                diag("HW consumed by review handler")
                 return "break"
         except Exception:
             continue
     if target is not None and _native_text(target):
+        diag("HW native text -> skip")
         return None
     smooth = find_smooth_frame(target) if target is not None else None
     if smooth is not None:
@@ -560,8 +603,20 @@ def handle_wheel(root: Any, event: Any, from_hook: bool = False) -> Optional[str
             mapped.sort(key=lambda w: int(w.winfo_width()) * int(w.winfo_height()), reverse=True)
             canvas = _canvas_of(mapped[0])
     if canvas is None:
+        diag("HW no canvas -> DROP")
         return None
+    before = None
+    try:
+        before = tuple(round(float(v), 4) for v in canvas.yview())
+    except Exception:
+        pass
     scroll_canvas(canvas, event)
+    after = None
+    try:
+        after = tuple(round(float(v), 4) for v in canvas.yview())
+    except Exception:
+        pass
+    diag(f"HW SCROLLED steps={scroll_steps(event)} yview {before} -> {after}")
     return "break"
 
 
@@ -592,3 +647,22 @@ def install(root: Any) -> None:
             root.after(400, lambda: _install_ll_hook(root))
         except Exception:
             pass
+    diag_reset()
+    try:
+        import ctypes
+        _sx = ctypes.windll.user32.GetSystemMetrics(0)
+        _sy = ctypes.windll.user32.GetSystemMetrics(1)
+    except Exception:
+        _sx = _sy = -1
+    try:
+        _win = (
+            int(root.winfo_rootx()), int(root.winfo_rooty()),
+            int(root.winfo_width()), int(root.winfo_height()),
+        )
+    except Exception:
+        _win = None
+    diag(
+        f"INSTALL platform={sys.platform} hook={bool(_hook)} "
+        f"msghook={bool(_msg_hook)} pump={_pump_id} "
+        f"screen={_sx}x{_sy} win={_win} diag_path={_DIAG_PATH}"
+    )
