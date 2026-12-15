@@ -43,13 +43,18 @@ _pump_id: Optional[str] = None
 # Writes to a log in the app's own user data dir. This runs inside the real
 # desktop app process, so it captures the actual touchpad behaviour that a
 # sandboxed/headless test process can never see. Kept tiny and failure-safe.
-_DIAG_PATH = os.path.join(
-    os.environ.get("APPDATA", os.path.expanduser("~")),
-    "JapanesePracticeAssistant",
-    "scroll_diag.log",
-)
+if sys.platform == "darwin":
+    _DIAG_BASE = os.path.join(
+        os.path.expanduser("~"), "Library", "Application Support", "JapanesePracticeAssistant"
+    )
+else:
+    _DIAG_BASE = os.path.join(
+        os.environ.get("APPDATA", os.path.expanduser("~")), "JapanesePracticeAssistant"
+    )
+_DIAG_PATH = os.path.join(_DIAG_BASE, "scroll_diag.log")
 _DIAG_MAX = 4000
-_diag_on = os.environ.get("JP_SCROLL_DIAG", "1") != "0"
+# Off by default in shipped builds. Enable with JP_SCROLL_DIAG=1 to debug scrolling.
+_diag_on = os.environ.get("JP_SCROLL_DIAG", "0") == "1"
 
 
 def diag(msg: str) -> None:
