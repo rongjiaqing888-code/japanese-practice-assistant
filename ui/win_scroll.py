@@ -28,6 +28,7 @@ _hook_proc = None
 _msg_proc = None
 _last_dispatch = 0.0
 _last_sig: tuple[Any, ...] = ()
+_last_hook_dispatch = 0.0
 _ctk_patched = False
 
 # Windows hook callbacks must NEVER touch Tk. Tcl/Tk is not thread-safe and
@@ -325,7 +326,7 @@ def _dispatch_win_wheel(delta: int, x: int, y: int) -> None:
     fake.widget = root
     fake.x_root = int(x)
     fake.y_root = int(y)
-    handle_wheel(root, fake)
+    handle_wheel(root, fake, from_hook=True)
 
 
 def _pump_wheel_queue() -> None:
@@ -338,11 +339,20 @@ def _pump_wheel_queue() -> None:
     with _queue_lock:
         while _wheel_queue:
             drained.append(_wheel_queue.popleft())
-    for delta, x, y in drained:
-        try:
-            _dispatch_win_wheel(delta, x, y)
-        except Exception:
-            continue
+    if drained:
+        # Precision touchpads emit many small deltas per gesture. Sum them into
+        # one displacement so none are lost to the per-event dedup guard, and
+        # clamp so a single fast flick cannot jump hundreds of rows.
+        total = sum(d for d, _x, _y in drained)
+        if total:
+            steps = int(round(abs(total) / 120.0)) or 1
+            steps = min(steps, 8)
+            signed = -120 * steps if total < 0 else 120 * steps
+            _x, _y = drained[-1][1], drained[-1][2]
+            try:
+                _dispatch_win_wheel(signed, _x, _y)
+            except Exception:
+                pass
     try:
         _pump_id = root.after(16, _pump_wheel_queue)
     except Exception:
@@ -489,16 +499,34 @@ def _install_ll_hook(root: Any) -> None:
         _msg_hook = user32.SetWindowsHookExW(WH_GETMESSAGE, _msg_proc, None, tid)
 
 
-def handle_wheel(root: Any, event: Any) -> Optional[str]:
-    global _last_dispatch, _last_sig
+def handle_wheel(root: Any, event: Any, from_hook: bool = False) -> Optional[str]:
+    global _last_dispatch, _last_sig, _last_hook_dispatch
+    if from_hook:
+        # Hook events are already coalesced into one displacement per pump.
+        # Mark the hook as live so the native duplicate below can be dropped,
+        # and skip the per-event dedup (it used to swallow touchpad bursts).
+        _last_hook_dispatch = time.perf_counter()
+    else:
+        now = time.perf_counter()
+        # A physical scroll reaches us twice on Windows: once via the OS hook
+        # and once via Tk's native binding. If the hook just dispatched, drop
+        # this native echo. If the hook is not delivering (hook blocked/failed),
+        # _last_hook_dispatch stays stale and the native path becomes the
+        # fallback, so scrolling still works.
+        if (
+            sys.platform == "win32"
+            and (_hook or _msg_hook)
+            and (now - _last_hook_dispatch) < 0.12
+        ):
+            return "break"
+        x, y = _pointer_xy(root, event)
+        delta = int(getattr(event, "delta", 0) or 0)
+        sig = (delta, x // 4, y // 4)
+        if sig == _last_sig and (now - _last_dispatch) < 0.008:
+            return "break"
+        _last_sig = sig
+        _last_dispatch = now
     x, y = _pointer_xy(root, event)
-    delta = int(getattr(event, "delta", 0) or 0)
-    now = time.perf_counter()
-    sig = (delta, x // 4, y // 4)
-    if sig == _last_sig and (now - _last_dispatch) < 0.008:
-        return "break"
-    _last_sig = sig
-    _last_dispatch = now
 
     target = widget_under_pointer(root, event)
     for handler in list(_review_handlers):
