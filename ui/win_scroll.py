@@ -602,6 +602,39 @@ def handle_wheel(root: Any, event: Any, from_hook: bool = False) -> Optional[str
         if mapped:
             mapped.sort(key=lambda w: int(w.winfo_width()) * int(w.winfo_height()), reverse=True)
             canvas = _canvas_of(mapped[0])
+    if canvas is not None:
+        try:
+            _v = canvas.yview()
+            _span = float(_v[1]) - float(_v[0])
+        except Exception:
+            _span = 1.0
+        diag(f"HW candidate canvas={type(canvas).__name__} span={_span:.4f}")
+        # A canvas whose content fully fits (span ~= 1.0) cannot scroll. On
+        # DPI-scaled displays winfo_containing can resolve to some other
+        # canvas; fall back to the registered main scroller that really has a
+        # scrollable region.
+        if _span >= 0.99:
+            for ref in list(_scrollers):
+                w = ref()
+                if w is None:
+                    continue
+                try:
+                    if not w.winfo_ismapped():
+                        continue
+                    if hasattr(w, "_sync_region"):
+                        w._sync_region()
+                    cand = _canvas_of(w) or find_scroll_canvas(w)
+                    if cand is None:
+                        continue
+                    cv = cand.yview()
+                    cspan = float(cv[1]) - float(cv[0])
+                    diag(f"HW fallback cand={type(w).__name__} span={cspan:.4f}")
+                    if cspan < 0.99:
+                        canvas = cand
+                        break
+                except Exception as e:
+                    diag(f"HW fallback ERR {type(e).__name__}: {e}")
+                    continue
     if canvas is None:
         diag("HW no canvas -> DROP")
         return None
